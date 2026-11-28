@@ -5,6 +5,7 @@ app = Flask(__name__)
 
 # ============ YOUR SETTINGS ============
 PARENT_PASSWORD = "FamilySafe@2026"
+FIXED_API_KEY = "fs_NIu-wZM4EBh9XA6MRngGp4KT1i9SV3dV"
 # =======================================
 
 DB = "family.db"
@@ -19,38 +20,13 @@ with db() as c:
         device_id TEXT PRIMARY KEY, name TEXT, lat REAL, lng REAL,
         battery INTEGER, charging INTEGER, accuracy REAL, last_seen INT
     );
-    CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
     """)
 
-def get_setting(k, default=None):
-    with db() as c:
-        r = c.execute("SELECT v FROM settings WHERE k=?", (k,)).fetchone()
-    return r["v"] if r else default
-
-def put_setting(k, v):
-    with db() as c:
-        c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, str(v)))
-
 def current_api_key():
-    k = get_setting("api_key")
-    if k is None:
-        k = "fs_" + secrets.token_urlsafe(24)
-        put_setting("api_key", k)
-    return k
-
-def new_api_key():
-    k = "fs_" + secrets.token_urlsafe(24)
-    put_setting("api_key", k)
-    return k
-
-def revoke_api_key():
-    put_setting("api_key", "")
+    return FIXED_API_KEY
 
 def api_ok():
-    k = current_api_key()
-    if not k:
-        return False
-    return secrets.compare_digest(request.headers.get("X-API-Key", ""), k)
+    return secrets.compare_digest(request.headers.get("X-API-Key", ""), FIXED_API_KEY)
 
 def parent_ok():
     return secrets.compare_digest(request.headers.get("X-Parent-Password", ""), PARENT_PASSWORD)
@@ -77,7 +53,7 @@ def health():
 # ---------- Device pushes its own location/battery ----------
 @app.post("/device/update")
 def device_update():
-    if not api_ok(): return jsonify(error="invalid or revoked api key"), 401
+    if not api_ok(): return jsonify(error="invalid api key"), 401
     d = request.get_json(force=True)
     with db() as c:
         c.execute("""INSERT INTO devices(device_id,name,lat,lng,battery,charging,accuracy,last_seen)
@@ -91,53 +67,35 @@ def device_update():
                    int(time.time())))
     return jsonify(status="ok")
 
-# ---------- API: list devices directly (for apps/scripts) ----------
+# ---------- API: list devices directly ----------
 @app.get("/api/devices")
 def api_devices():
     if not parent_ok(): return jsonify(error="wrong password"), 401
-    return jsonify(devices=get_devices(), total=len(get_devices()))
+    devs = get_devices()
+    return jsonify(devices=devs, total=len(devs))
 
-# ---------- API key management ----------
-@app.post("/admin/key/new")
-def admin_key_new():
-    if not parent_ok(): return jsonify(error="wrong password"), 401
-    return jsonify(api_key=new_api_key())
-
-@app.post("/admin/key/revoke")
-def admin_key_revoke():
-    if not parent_ok(): return jsonify(error="wrong password"), 401
-    revoke_api_key()
-    return jsonify(status="revoked")
-
+# ---------- API key view (fixed, read-only) ----------
 @app.get("/admin/key/current")
 def admin_key_current():
     if not parent_ok(): return jsonify(error="wrong password"), 401
-    return jsonify(api_key=current_api_key())
+    return jsonify(api_key=FIXED_API_KEY)
 
 @app.get("/admin")
 def admin_page():
     return """<meta name=viewport content="width=device-width,initial-scale=1">
 <body style="font-family:sans-serif;padding:16px;background:#111;color:#fff">
-<h3>Family Safety - API Key Admin</h3>
+<h3>Family Safety - API Key</h3>
 <input id=p type=password placeholder="Parent password" style="width:100%;padding:10px"><br><br>
 <button onclick="view_()" style="padding:12px">View Current Key</button>
-<button onclick="gen()" style="padding:12px">Generate New Key</button>
-<button onclick="rev()" style="padding:12px">Revoke Key</button>
 <pre id=o style="white-space:pre-wrap;word-break:break-all"></pre>
 <script>
-async function call(path){
- const r=await fetch(path,{method:'POST',headers:{'X-Parent-Password':p.value}});
- o.textContent=JSON.stringify(await r.json());
-}
 async function view_(){
  const r=await fetch('/admin/key/current',{headers:{'X-Parent-Password':p.value}});
  o.textContent=JSON.stringify(await r.json());
 }
-function gen(){call('/admin/key/new')}
-function rev(){call('/admin/key/revoke')}
 </script>"""
 
-# ---------- Parent dashboard ----------
+# ---------- Parent dashboard (simple list + tap for location) ----------
 @app.get("/dashboard/data")
 def dashboard_data():
     if not parent_ok(): return jsonify(error="wrong password"), 401
@@ -152,54 +110,152 @@ def dashboard_page():
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
-body{margin:0;background:#111;color:#fff;font-family:sans-serif}
-#login{padding:30px;text-align:center}
-input{padding:12px;width:260px;border-radius:8px;border:0}
-button{padding:12px 20px;border-radius:8px;border:0;background:#34d399;font-weight:bold;margin-left:8px}
-#map{height:50vh;width:100%}
+:root{color-scheme:dark;--bg:#0a0a0f;--card:#16161f;--line:#262633;--txt:#f2f2f5;--dim:#8a8a99;--accent:#34d399;--warn:#fbbf24;--bad:#f87171;--blue:#3b82f6}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;min-height:100%}
+#login{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;padding:20px;gap:14px}
+#login h2{letter-spacing:2px;margin-bottom:4px}
+#login .sub{color:var(--dim);font-size:13px;margin-top:-8px}
+input{padding:14px;width:260px;max-width:80vw;border-radius:12px;border:1px solid var(--line);background:#111118;color:#fff;font-size:15px}
+button{padding:14px 22px;border-radius:12px;border:0;background:var(--accent);color:#07140f;font-weight:700;cursor:pointer;font-size:14px}
+#app{display:none}
+#top{padding:16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;background:var(--bg);z-index:10}
+#top h3{margin:0;letter-spacing:1px}
+#back{display:none;background:var(--card);color:var(--txt);border:1px solid var(--line);padding:10px 14px}
 #list{padding:12px}
-.card{background:#1b1b24;border-radius:12px;padding:14px;margin-bottom:10px}
-.ok{color:#34d399}.warn{color:#fbbf24}.bad{color:#f87171}
+.row{display:flex;align-items:center;justify-content:space-between;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:10px;cursor:pointer}
+.row:active{transform:scale(.98)}
+.nm{font-weight:700;font-size:16px}
+.sub2{color:var(--dim);font-size:12px;margin-top:3px}
+.bat{font-weight:800;font-size:16px}
+.bat.ok{color:var(--accent)}.bat.warn{color:var(--warn)}.bat.bad{color:var(--bad)}
+#mapview{display:none}
+#map{height:62vh;width:100%}
+#detail{padding:16px}
+.actions{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}
+.actions a,.actions button{flex:1;min-width:140px;text-align:center;padding:14px;border-radius:12px;text-decoration:none;font-weight:700;font-size:14px;border:0}
+.a-dir{background:var(--blue);color:#fff}
+.a-share{background:var(--card);color:var(--txt);border:1px solid var(--line)}
+.meta{color:var(--dim);font-size:13px;margin-top:10px;line-height:1.8}
+.empty{padding:60px 20px;text-align:center;color:var(--dim)}
 </style></head><body>
+
 <div id="login">
-<h2>Family Safety Dashboard</h2>
+<h2>FAMILY SAFETY</h2>
+<div class="sub">Parent Dashboard</div>
 <input id="pw" type="password" placeholder="Parent password">
 <button onclick="login()">Login</button>
 </div>
-<div id="app" style="display:none">
-<div id="map"></div>
-<div id="list"></div>
+
+<div id="app">
+  <div id="top">
+    <h3 id="title">DEVICES</h3>
+    <button id="back" onclick="showList()">&larr; Back</button>
+  </div>
+  <div id="list"></div>
+  <div id="mapview">
+    <div id="map"></div>
+    <div id="detail"></div>
+  </div>
 </div>
+
 <script>
-let pw="", map, markers={};
+let pw="", devices=[], map=null, marker=null, followId=null, followTimer=null, listTimer=null;
+
 function login(){
  pw=document.getElementById('pw').value;
  document.getElementById('login').style.display='none';
  document.getElementById('app').style.display='block';
- map=L.map('map').setView([20.5,78.9],5);
- L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
- load(); setInterval(load,10000);
+ loadList();
+ listTimer=setInterval(()=>{ if(!followId) loadList(); },8000);
 }
-async function load(){
+
+function batClass(b){ if(b==null) return ''; if(b>=50) return 'ok'; if(b>=20) return 'warn'; return 'bad'; }
+function ageClass(sec){ if(sec<150) return 'ok'; if(sec<900) return 'warn'; return 'bad'; }
+function fmtAge(sec){ const m=Math.floor(sec/60); if(m<1) return 'just now'; return m+' min ago'; }
+
+async function loadList(){
  const r=await fetch('/dashboard/data',{headers:{'X-Parent-Password':pw}});
  const j=await r.json();
- if(j.error){alert(j.error);return}
- const list=document.getElementById('list'); list.innerHTML='';
- j.devices.forEach(d=>{
-  if(d.lat && d.lng){
-   if(!markers[d.device_id]) markers[d.device_id]=L.marker([d.lat,d.lng]).addTo(map);
-   markers[d.device_id].setLatLng([d.lat,d.lng]).bindPopup(d.name);
-  }
-  const age = d.seconds_ago<120?'ok':(d.seconds_ago<900?'warn':'bad');
-  const mins = Math.floor(d.seconds_ago/60);
-  list.innerHTML += `<div class="card">
-   <b>${d.name}</b><br>
-   Battery: ${d.battery!=null?d.battery+'%':'-'} ${d.charging?'(charging)':''}<br>
-   Last update: <span class="${age}">${mins} min ago</span>
-  </div>`;
+ if(j.error){alert(j.error);location.reload();return}
+ devices=j.devices;
+ const list=document.getElementById('list');
+ if(!devices.length){ list.innerHTML='<div class="empty">No devices yet.<br>Install the app on a child device to see it here.</div>'; return; }
+ list.innerHTML='';
+ devices.forEach(d=>{
+  const el=document.createElement('div');
+  el.className='row';
+  el.onclick=()=>openDevice(d.device_id);
+  el.innerHTML=`<div><div class="nm">${d.name}</div><div class="sub2">${fmtAge(d.seconds_ago)}</div></div>
+   <div class="bat ${batClass(d.battery)}">${d.battery!=null?d.battery+'%':'-'}${d.charging?' &#9889;':''}</div>`;
+  list.appendChild(el);
  });
 }
-</script></body></html>"""
+
+function showList(){
+ followId=null;
+ if(followTimer){clearInterval(followTimer);followTimer=null}
+ document.getElementById('mapview').style.display='none';
+ document.getElementById('list').style.display='block';
+ document.getElementById('back').style.display='none';
+ document.getElementById('title').textContent='DEVICES';
+ loadList();
+}
+
+function openDevice(id){
+ followId=id;
+ document.getElementById('list').style.display='none';
+ document.getElementById('mapview').style.display='block';
+ document.getElementById('back').style.display='inline-block';
+ document.getElementById('detail').innerHTML='<div class="meta">Loading location...</div>';
+ if(!map){
+  map=L.map('map').setView([20.5,78.9],5);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'&copy; OpenStreetMap'}).addTo(map);
+ }
+ renderDevice(true);
+ followTimer=setInterval(()=>renderDevice(false),6000);
+}
+
+async function renderDevice(firstTime){
+ const r=await fetch('/dashboard/data',{headers:{'X-Parent-Password':pw}});
+ const j=await r.json();
+ if(j.error) return;
+ devices=j.devices;
+ const d=devices.find(x=>x.device_id===followId);
+ if(!d) return;
+ document.getElementById('title').textContent=d.name;
+ if(d.lat && d.lng){
+  const ll=[d.lat,d.lng];
+  if(!marker){ marker=L.marker(ll).addTo(map); }
+  else { marker.setLatLng(ll); }
+  if(firstTime || !map._zoomed){ map.setView(ll,16); map._zoomed=true; }
+  else { map.panTo(ll); }
+ }
+ const bc=batClass(d.battery), ac=ageClass(d.seconds_ago);
+ const dirUrl = d.lat ? `https://www.google.com/maps/dir/?api=1&destination=${d.lat},${d.lng}` : '#';
+ const shareUrl = d.lat ? `https://www.google.com/maps?q=${d.lat},${d.lng}` : '#';
+ document.getElementById('detail').innerHTML = `
+  <div class="meta">
+   &#128267; Battery: <b class="${bc}">${d.battery!=null?d.battery+'%':'-'}</b> ${d.charging?'(charging)':''}<br>
+   &#9201; Last update: <b class="${ac}">${fmtAge(d.seconds_ago)}</b><br>
+   &#128205; ${d.lat?d.lat.toFixed(5)+', '+d.lng.toFixed(5):'No location yet'}
+  </div>
+  <div class="actions">
+   <a class="a-dir" href="${dirUrl}" target="_blank">&#128663; Get Directions</a>
+   <button class="a-share" onclick="shareLoc('${shareUrl}','${d.name}')">&#128257; Share Location</button>
+  </div>`;
+}
+
+function shareLoc(url,name){
+ if(navigator.share){
+  navigator.share({title:name+' location', url:url}).catch(()=>{});
+ } else {
+  navigator.clipboard.writeText(url);
+  alert('Location link copied: '+url);
+ }
+}
+</script>
+</body></html>"""
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=PORT)
